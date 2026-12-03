@@ -1,7 +1,8 @@
 //! The time animations go by: the system's, unless the app has stood the clock still at a
 //! moment of its own. An app recording a video does, to draw each frame at exactly the moment
-//! it stands for, however long it takes to draw. Animated elements read it, and an app's own
-//! animations can too, so they all keep the same time.
+//! it stands for, however long it takes to draw. Animated elements read it, as does
+//! [`BackgroundExecutor::now`](crate::BackgroundExecutor::now) while it stands still, and an
+//! app's own animations can too, so they all keep the same time.
 
 use scheduler::Instant;
 use std::sync::{
@@ -9,27 +10,12 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-/// What `AT` holds while the clock is the system's.
-const SYSTEM: u64 = u64::MAX;
-
-/// Where the clock stands, in nanoseconds after `base()`, or `SYSTEM`.
-static AT: AtomicU64 = AtomicU64::new(SYSTEM);
-
-fn base() -> Instant {
-    static BASE: OnceLock<Instant> = OnceLock::new();
-    *BASE.get_or_init(Instant::now)
-}
+/// The app's clock.
+static CLOCK: Clock = Clock::new();
 
 /// The time now: the system's, or where the clock was stood ([`set`]).
 pub fn now() -> Instant {
-    // The base first, so every moment handed out comes after it, and the clock stands
-    // exactly where it's set: a moment before it would stand at the base instead, a little
-    // off, by however long it took the system to get from one to the other.
-    let base = base();
-    match AT.load(Ordering::Acquire) {
-        SYSTEM => Instant::now(),
-        nanos => base + std::time::Duration::from_nanos(nanos),
-    }
+    CLOCK.now()
 }
 
 /// How long it's been since `then`, by [`now`]; zero for a moment yet to come.
@@ -38,18 +24,64 @@ pub fn since(then: Instant) -> std::time::Duration {
 }
 
 /// Stands the clock at `at` until it's set again, or with `None` gives it back to the system.
-/// It can only stand at a moment after it was first read.
+/// It can only stand at a moment after it was first read: one before stands it there.
 pub fn set(at: Option<Instant>) {
-    let nanos = match at {
-        Some(at) => (at.saturating_duration_since(base()).as_nanos() as u64).min(SYSTEM - 1),
-        None => SYSTEM,
-    };
-    AT.store(nanos, Ordering::Release);
+    CLOCK.set(at)
 }
 
 /// Whether the clock stands at a moment of the app's own.
 pub fn is_set() -> bool {
-    AT.load(Ordering::Acquire) != SYSTEM
+    CLOCK.is_set()
+}
+
+/// A clock that's the system's until it's stood still. One, [`CLOCK`], is the app's; tests
+/// make their own, so they don't stop the app's for other tests running beside them.
+struct Clock {
+    /// Where it stands, in nanoseconds after `base`, or `SYSTEM`.
+    at: AtomicU64,
+    /// The first moment it was read, which every moment it stands at is counted from.
+    base: OnceLock<Instant>,
+}
+
+/// What `Clock::at` holds while the clock is the system's.
+const SYSTEM: u64 = u64::MAX;
+
+impl Clock {
+    const fn new() -> Self {
+        Clock {
+            at: AtomicU64::new(SYSTEM),
+            base: OnceLock::new(),
+        }
+    }
+
+    fn base(&self) -> Instant {
+        *self.base.get_or_init(Instant::now)
+    }
+
+    fn now(&self) -> Instant {
+        // The base first, so every moment handed out comes after it, and the clock stands
+        // exactly where it's set: a moment before it would stand at the base instead, a little
+        // off, by however long it took the system to get from one to the other.
+        let base = self.base();
+        match self.at.load(Ordering::Acquire) {
+            SYSTEM => Instant::now(),
+            nanos => base + std::time::Duration::from_nanos(nanos),
+        }
+    }
+
+    fn set(&self, at: Option<Instant>) {
+        let nanos = match at {
+            Some(at) => {
+                (at.saturating_duration_since(self.base()).as_nanos() as u64).min(SYSTEM - 1)
+            }
+            None => SYSTEM,
+        };
+        self.at.store(nanos, Ordering::Release);
+    }
+
+    fn is_set(&self) -> bool {
+        self.at.load(Ordering::Acquire) != SYSTEM
+    }
 }
 
 /// How many [`Hold`]s there are.
@@ -95,25 +127,49 @@ mod tests {
 
     #[test]
     fn stands_still_where_its_set_and_goes_back_to_the_system() {
-        let start = now();
-        set(Some(start + Duration::from_millis(500)));
-        assert!(is_set());
-        assert_eq!(now(), start + Duration::from_millis(500));
+        let clock = Clock::new();
+        let start = clock.now();
+        clock.set(Some(start + Duration::from_millis(500)));
+        assert!(clock.is_set());
+        assert_eq!(clock.now(), start + Duration::from_millis(500));
         std::thread::sleep(Duration::from_millis(5));
-        assert_eq!(now(), start + Duration::from_millis(500));
-        assert_eq!(since(start), Duration::from_millis(500));
-        set(None);
-        assert!(!is_set());
-        assert!(now() >= start);
+        assert_eq!(clock.now(), start + Duration::from_millis(500));
+        clock.set(None);
+        assert!(!clock.is_set());
+        assert!(clock.now() >= start);
     }
 
     #[test]
     fn stands_exactly_at_a_moment_read_from_it() {
-        let start = now();
+        let clock = Clock::new();
+        let start = clock.now();
         for millis in [0, 1, 33, 400, 1_000_000] {
-            set(Some(start + Duration::from_millis(millis)));
-            assert_eq!(now(), start + Duration::from_millis(millis));
+            clock.set(Some(start + Duration::from_millis(millis)));
+            assert_eq!(clock.now(), start + Duration::from_millis(millis));
         }
-        set(None);
+    }
+
+    #[test]
+    fn a_moment_before_it_was_first_read_stands_it_there() {
+        let clock = Clock::new();
+        let start = clock.now();
+        clock.set(Some(start - Duration::from_millis(10)));
+        assert!(clock.is_set());
+        // At its first reading, which came a moment before `start` was handed out.
+        let at = clock.now();
+        assert!(at <= start && at > start - Duration::from_millis(10));
+    }
+
+    #[test]
+    fn holds_count_while_they_last() {
+        // Nothing else in gpui's tests holds the clock, so the count is this test's.
+        let before = held();
+        let one = Hold::new();
+        let two = Hold::default();
+        assert_eq!(held(), before + 2);
+        drop(one);
+        assert_eq!(held(), before + 1);
+        drop(two);
+        assert_eq!(held(), before);
     }
 }

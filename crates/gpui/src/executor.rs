@@ -171,8 +171,12 @@ impl BackgroundExecutor {
     /// Get the current time.
     ///
     /// Calling this instead of `std::time::Instant::now` allows the use
-    /// of fake timers in tests.
+    /// of fake timers in tests. While the app has stood [`crate::clock`]
+    /// still (recording a video), it's that clock's time.
     pub fn now(&self) -> Instant {
+        if crate::clock::is_set() {
+            return crate::clock::now();
+        }
         self.inner.scheduler().clock().now()
     }
 
