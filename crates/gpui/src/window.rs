@@ -1218,6 +1218,8 @@ pub struct Window {
         SubscriberSet<(), Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
     hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
+    /// Drawn only when the app asks ([`Window::draw_now`]), never for the display.
+    frames_on_demand: Rc<Cell<bool>>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -1594,6 +1596,7 @@ impl Window {
         profiler::journal::record_window_visibility(handle.window_id(), visibility);
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
         let needs_present = Rc::new(Cell::new(false));
+        let frames_on_demand = Rc::new(Cell::new(false));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
         let last_frame_time = Rc::new(Cell::new(None));
@@ -1707,10 +1710,14 @@ impl Window {
             let invalidator = invalidator.clone();
             let active = active.clone();
             let needs_present = needs_present.clone();
+            let frames_on_demand = frames_on_demand.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let input_rate_tracker = input_rate_tracker.clone();
             let mut deferred_force_render = false;
             move |request_frame_options| {
+                if frames_on_demand.get() {
+                    return;
+                }
                 #[cfg(feature = "profiler")]
                 let _foreground_turn = profiler::journal::foreground_turn();
                 // This must be checked before anything else: if this request
@@ -2073,6 +2080,7 @@ impl Window {
             visibility_observers: SubscriberSet::new(),
             hovered,
             needs_present,
+            frames_on_demand,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
@@ -2789,6 +2797,37 @@ impl Window {
             image::Frame::new(pixels),
             1,
         ))))
+    }
+
+    /// Whether the window draws only when asked to with [`Window::draw_now`], and never when
+    /// the display asks for a frame. For a window drawn on a clock of the app's own, frame by
+    /// frame, as a video being recorded is: each frame then shows exactly the moment it's
+    /// drawn at, and none comes between.
+    pub fn set_frames_on_demand(&mut self, on_demand: bool) {
+        self.frames_on_demand.set(on_demand);
+    }
+
+    /// Draws a frame now, as the display asks for one: what was waiting for the next frame
+    /// ([`Window::on_next_frame`], [`Window::request_animation_frame`]) runs first, then the
+    /// window draws. Nothing is presented; [`Window::render_frame_to_image`] makes a picture
+    /// of it.
+    pub fn draw_now(&mut self, cx: &mut App) {
+        let callbacks = self.next_frame_callbacks.take();
+        for callback in callbacks {
+            callback(self, cx);
+        }
+        self.draw(cx).clear(cx);
+    }
+
+    /// The frame drawn last, rendered offscreen into an RGBA image of the window's size in
+    /// device pixels, as it would show on screen. It needn't have been presented, nor the
+    /// window be on screen.
+    pub fn render_frame_to_image(&self) -> anyhow::Result<image::RgbaImage> {
+        let size = self.viewport_size;
+        let device_size =
+            size.map(|length| DevicePixels((length.0 * self.scale_factor).round() as i32));
+        self.platform_window
+            .render_scene_offscreen(&self.rendered_frame.scene, device_size)
     }
 
     /// Renders the current frame's scene to a texture and returns the pixel data as an RGBA image.
