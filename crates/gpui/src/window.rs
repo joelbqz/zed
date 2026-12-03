@@ -2819,6 +2819,14 @@ impl Window {
         self.draw(cx).clear(cx);
     }
 
+    /// Presents the frame drawn last, as the display's frames are presented: on macOS, in the
+    /// Core Animation transaction it's drawn in, together with native views moved since. For
+    /// a window drawn with [`Window::draw_now`] whose picture the window server makes (its
+    /// own native views and effects included), rather than [`Window::render_frame_to_image`].
+    pub fn present_now(&mut self) {
+        self.present();
+    }
+
     /// The frame drawn last, rendered offscreen into an RGBA image of the window's size in
     /// device pixels, as it would show on screen. It needn't have been presented, nor the
     /// window be on screen.
