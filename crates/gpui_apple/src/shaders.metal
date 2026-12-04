@@ -931,6 +931,25 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
   return color;
 }
 
+// A surface of BGRA pixels (a web page rendered off screen), premultiplied as Core Video
+// and IOSurface keep them; the pipeline blends straight alpha.
+fragment float4 bgra_surface_fragment(SurfaceFragmentInput input [[stage_in]],
+                                      texture2d<float> texture
+                                      [[texture(SurfaceInputIndex_YTexture)]]) {
+  constexpr sampler texture_sampler(mag_filter::linear, min_filter::linear);
+  float4 color = texture.sample(texture_sampler, input.texture_position);
+  if (color.a > 0.) {
+    color.rgb /= color.a;
+  }
+  // A turned surface's quad reaches a pixel past its edges, to smooth them.
+  if (input.turned_size.x > 0.) {
+    float2 outside =
+        max(-input.texture_position, input.texture_position - 1.0) * input.turned_size;
+    color.a *= saturate(0.5 - max(outside.x, outside.y));
+  }
+  return color;
+}
+
 float4 hsla_to_rgba(Hsla hsla) {
   float h = hsla.h * 6.0; // Now, it's an angle but scaled in [0, 6) range
   float s = hsla.s;
