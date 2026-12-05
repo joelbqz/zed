@@ -115,6 +115,8 @@ pub struct MetalRenderer {
     is_apple_gpu: bool,
     is_unified_memory: bool,
     presents_with_transaction: bool,
+    /// Frames are finished by the GPU before they're presented (see `set_waits_for_gpu`).
+    waits_for_gpu: bool,
     /// For headless rendering, tracks whether output should be opaque
     opaque: bool,
     command_queue: CommandQueue,
@@ -333,6 +335,7 @@ impl MetalRenderer {
             device,
             layer,
             presents_with_transaction: false,
+            waits_for_gpu: false,
             is_apple_gpu,
             is_unified_memory,
             opaque,
@@ -377,6 +380,15 @@ impl MetalRenderer {
         if let Some(layer) = &self.layer {
             layer.set_presents_with_transaction(presents_with_transaction);
         }
+    }
+
+    /// Whether a frame presented with its Core Animation transaction waits for the GPU to
+    /// finish it first, rather than only to take it on. Core Animation takes in the
+    /// transaction's other changes at once and the frame once the GPU's done, so until then
+    /// the window shows the frame before under them. A window drawn frame by frame for its
+    /// picture (a recording) wants them together.
+    pub fn set_waits_for_gpu(&mut self, waits: bool) {
+        self.waits_for_gpu = waits;
     }
 
     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
@@ -479,7 +491,11 @@ impl MetalRenderer {
 
         if self.presents_with_transaction {
             command_buffer.commit();
-            command_buffer.wait_until_scheduled();
+            if self.waits_for_gpu {
+                command_buffer.wait_until_completed();
+            } else {
+                command_buffer.wait_until_scheduled();
+            }
             drawable.present();
         } else {
             command_buffer.present_drawable(drawable);

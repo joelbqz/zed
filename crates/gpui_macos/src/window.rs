@@ -2361,6 +2361,10 @@ impl PlatformWindow for MacWindow {
         self.0.lock().renderer.render_scene_offscreen(scene, size)
     }
 
+    fn set_frames_on_demand(&self, on_demand: bool) {
+        self.0.lock().renderer.set_waits_for_gpu(on_demand);
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     fn render_to_image(&self, scene: &gpui::Scene) -> Result<RgbaImage> {
         let mut this = self.0.lock();

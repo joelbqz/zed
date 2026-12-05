@@ -2805,6 +2805,7 @@ impl Window {
     /// drawn at, and none comes between.
     pub fn set_frames_on_demand(&mut self, on_demand: bool) {
         self.frames_on_demand.set(on_demand);
+        self.platform_window.set_frames_on_demand(on_demand);
     }
 
     /// Draws a frame now, as the display asks for one: what was waiting for the next frame

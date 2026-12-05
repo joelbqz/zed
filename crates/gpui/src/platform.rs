@@ -1090,6 +1090,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         anyhow::bail!("render_scene_offscreen not implemented for this platform")
     }
 
+    /// Whether the window's frames are drawn only when the app asks (see
+    /// [`Window::set_frames_on_demand`]). Then a frame the app presents is finished by the GPU
+    /// before it's handed to the system, so a picture the system makes of the window once
+    /// it's taken in the frame has all of it.
+    fn set_frames_on_demand(&self, _on_demand: bool) {}
+
     /// Renders the given scene to a texture and returns the pixel data as an RGBA image.
     /// This does not present the frame to screen - useful for visual testing where we want
     /// to capture what would be rendered without displaying it or requiring the window to be visible.
