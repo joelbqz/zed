@@ -1501,6 +1501,7 @@ fn write_instances(scene: &Scene, writer: &mut InstanceBufferWriter) -> Result<I
             bounds: surface.bounds,
             content_mask: surface.content_mask,
             transformation: surface.transformation,
+            opacity: surface.opacity,
         }))?,
     })
 }
@@ -1688,12 +1689,14 @@ pub struct PathSprite {
     pub bounds: Bounds<ScaledPixels>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[repr(C)]
 pub struct SurfaceBounds {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub transformation: TransformationMatrix,
+    /// How opaque it's drawn (its element's opacity).
+    pub opacity: f32,
 }
 
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]

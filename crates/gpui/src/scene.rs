@@ -771,6 +771,9 @@ pub struct PaintSurface {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub transformation: TransformationMatrix,
+    /// How opaque it's drawn, as its element's opacity says (`Styled::opacity` on it or
+    /// what holds it), as images are.
+    pub opacity: f32,
     #[cfg(target_os = "macos")]
     pub image_buffer: core_video::pixel_buffer::CVPixelBuffer,
 }

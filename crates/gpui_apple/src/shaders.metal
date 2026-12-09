@@ -868,6 +868,8 @@ struct SurfaceVertexOutput {
   float2 texture_position;
   // The surface's size if it's turned, for smoothing its edges; zero if not.
   float2 turned_size [[flat]];
+  // How opaque it's drawn (its element's opacity).
+  float opacity [[flat]];
   float clip_distance [[clip_distance]][4];
 };
 
@@ -875,6 +877,7 @@ struct SurfaceFragmentInput {
   float4 position [[position]];
   float2 texture_position;
   float2 turned_size [[flat]];
+  float opacity [[flat]];
 };
 
 vertex SurfaceVertexOutput surface_vertex(
@@ -903,6 +906,7 @@ vertex SurfaceVertexOutput surface_vertex(
       device_position,
       texture_position,
       turned_size,
+      surface.opacity,
       {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w}};
 }
 
@@ -928,6 +932,7 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
         max(-input.texture_position, input.texture_position - 1.0) * input.turned_size;
     color.a *= saturate(0.5 - max(outside.x, outside.y));
   }
+  color.a *= input.opacity;
   return color;
 }
 
@@ -947,6 +952,7 @@ fragment float4 bgra_surface_fragment(SurfaceFragmentInput input [[stage_in]],
         max(-input.texture_position, input.texture_position - 1.0) * input.turned_size;
     color.a *= saturate(0.5 - max(outside.x, outside.y));
   }
+  color.a *= input.opacity;
   return color;
 }
 
