@@ -9,6 +9,7 @@ mod display;
 mod display_link;
 mod events;
 mod keyboard;
+mod offscreen;
 mod pasteboard;
 mod system_notifications;
 
@@ -55,6 +56,7 @@ pub(crate) use window::*;
 #[cfg(feature = "font-kit")]
 pub(crate) use text_system::*;
 
+pub use offscreen::{offscreen, set_offscreen};
 pub use platform::MacPlatform;
 
 trait BoolExt {

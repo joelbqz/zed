@@ -438,6 +438,37 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
             sel!(canBecomeKeyWindow),
             yes as extern "C" fn(&Object, Sel) -> BOOL,
         );
+        // Offscreen, a window stays where it's put, off every screen; AppKit would pull a
+        // titled one back onto a screen. And it's the key and main window, though its app's
+        // never active: AppKit passes a click on to a view in it (a web view) only then, and
+        // views draw their focus and caret only then.
+        if superclass.name() == "NSPanel" {
+            decl.add_method(
+                sel!(constrainFrameRect:toScreen:),
+                constrain_panel_frame as extern "C" fn(&Object, Sel, NSRect, id) -> NSRect,
+            );
+            decl.add_method(
+                sel!(isKeyWindow),
+                is_key_panel as extern "C" fn(&Object, Sel) -> BOOL,
+            );
+            decl.add_method(
+                sel!(isMainWindow),
+                is_main_panel as extern "C" fn(&Object, Sel) -> BOOL,
+            );
+        } else {
+            decl.add_method(
+                sel!(constrainFrameRect:toScreen:),
+                constrain_window_frame as extern "C" fn(&Object, Sel, NSRect, id) -> NSRect,
+            );
+            decl.add_method(
+                sel!(isKeyWindow),
+                is_key_window as extern "C" fn(&Object, Sel) -> BOOL,
+            );
+            decl.add_method(
+                sel!(isMainWindow),
+                is_main_window as extern "C" fn(&Object, Sel) -> BOOL,
+            );
+        }
         decl.add_method(
             sel!(windowDidResize:),
             window_did_resize as extern "C" fn(&Object, Sel, id),
@@ -832,16 +863,21 @@ impl MacWindowState {
 
     fn start_display_link(&mut self) {
         self.stop_display_link();
+        let offscreen = crate::offscreen();
         unsafe {
-            if !self
-                .native_window
-                .occlusionState()
-                .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
+            if !offscreen
+                && !self
+                    .native_window
+                    .occlusionState()
+                    .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
             {
                 return;
             }
         }
-        let Some(display_id) = display_id_for_screen(unsafe { self.native_window.screen() }) else {
+        let display_id = display_id_for_screen(unsafe { self.native_window.screen() })
+            // Offscreen, a window's on no screen: its frames keep the main display's time.
+            .or_else(|| offscreen.then(|| unsafe { core_graphics::display::CGMainDisplayID() }));
+        let Some(display_id) = display_id else {
             // AppKit can temporarily report no screen while displays are being reconfigured.
             return;
         };
@@ -1062,6 +1098,13 @@ impl MacWindow {
                     bounds.size.height.as_f32() as f64,
                 ),
             );
+            // Offscreen, far off every screen (see `constrain_window_frame`).
+            let window_rect = if crate::offscreen() {
+                let (x, y) = crate::offscreen::ORIGIN;
+                NSRect::new(NSPoint::new(x, y), window_rect.size)
+            } else {
+                window_rect
+            };
 
             let native_window = native_window.initWithContentRect_styleMask_backing_defer_screen_(
                 window_rect,
@@ -1295,6 +1338,16 @@ impl MacWindow {
                 native_window.makeKeyAndOrderFront_(nil);
             } else if show {
                 native_window.orderFront_(nil);
+            }
+            // Offscreen, drawn as the window in front is, though the app's never active:
+            // otherwise AppKit draws its glass flat and its traffic lights grey. AppKit SPI,
+            // which only changes how the window looks.
+            if crate::offscreen() {
+                let force_main = sel!(_setForceMainAppearance:);
+                let responds: BOOL = msg_send![native_window, respondsToSelector: force_main];
+                if responds == YES {
+                    let _: () = msg_send![native_window, _setForceMainAppearance: YES];
+                }
             }
 
             // Set the initial position of the window to the specified origin.
@@ -1824,7 +1877,8 @@ impl PlatformWindow for MacWindow {
     }
 
     fn is_active(&self) -> bool {
-        unsafe { self.0.lock().native_window.isKeyWindow() == YES }
+        // Offscreen, the app's never active, but its windows act as the one in front.
+        crate::offscreen() || unsafe { self.0.lock().native_window.isKeyWindow() == YES }
     }
 
     fn visibility(&self) -> WindowVisibility {
@@ -2959,12 +3013,13 @@ extern "C" fn handle_view_event(this: &Object, _: Sel, native_event: id) {
 }
 
 fn visibility(state: &MacWindowState) -> WindowVisibility {
-    let is_visible = unsafe {
-        state
-            .native_window
-            .occlusionState()
-            .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
-    };
+    let is_visible = crate::offscreen()
+        || unsafe {
+            state
+                .native_window
+                .occlusionState()
+                .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
+        };
     if is_visible {
         WindowVisibility::Visible
     } else {
@@ -3004,14 +3059,58 @@ fn report_visibility(window_state: &Arc<Mutex<MacWindowState>>) {
         .detach();
 }
 
+extern "C" fn constrain_window_frame(this: &Object, _: Sel, frame: NSRect, screen: id) -> NSRect {
+    if crate::offscreen() {
+        return frame;
+    }
+    unsafe { msg_send![super(this, class!(NSWindow)), constrainFrameRect: frame toScreen: screen] }
+}
+
+extern "C" fn is_key_window(this: &Object, _: Sel) -> BOOL {
+    if crate::offscreen() {
+        return YES;
+    }
+    unsafe { msg_send![super(this, class!(NSWindow)), isKeyWindow] }
+}
+
+extern "C" fn is_main_window(this: &Object, _: Sel) -> BOOL {
+    if crate::offscreen() {
+        return YES;
+    }
+    unsafe { msg_send![super(this, class!(NSWindow)), isMainWindow] }
+}
+
+extern "C" fn is_key_panel(this: &Object, _: Sel) -> BOOL {
+    if crate::offscreen() {
+        return YES;
+    }
+    unsafe { msg_send![super(this, class!(NSPanel)), isKeyWindow] }
+}
+
+extern "C" fn is_main_panel(this: &Object, _: Sel) -> BOOL {
+    if crate::offscreen() {
+        return YES;
+    }
+    unsafe { msg_send![super(this, class!(NSPanel)), isMainWindow] }
+}
+
+extern "C" fn constrain_panel_frame(this: &Object, _: Sel, frame: NSRect, screen: id) -> NSRect {
+    if crate::offscreen() {
+        return frame;
+    }
+    unsafe { msg_send![super(this, class!(NSPanel)), constrainFrameRect: frame toScreen: screen] }
+}
+
 extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: id) {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
     unsafe {
-        if lock
-            .native_window
-            .occlusionState()
-            .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
+        // Offscreen, a window's never seen, and always drawn as if it were.
+        if crate::offscreen()
+            || lock
+                .native_window
+                .occlusionState()
+                .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
         {
             lock.move_traffic_light();
             lock.start_display_link();
@@ -3143,7 +3242,7 @@ extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
 extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) {
     let window_state = unsafe { get_window_state(this) };
     let lock = window_state.lock();
-    let is_active = unsafe { lock.native_window.isKeyWindow() == YES };
+    let is_active = crate::offscreen() || unsafe { lock.native_window.isKeyWindow() == YES };
 
     // AppKit also unhides the cursor on activation changes, so mirror that here.
     lock.cursor_visible.store(true, Ordering::Relaxed);

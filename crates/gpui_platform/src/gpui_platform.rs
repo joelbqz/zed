@@ -5,6 +5,16 @@ pub use gpui::Platform;
 
 use std::rc::Rc;
 
+/// Draw every window on no screen, for an app no one's meant to see (tests, an agent checking its
+/// work): see `gpui_macos::set_offscreen`. Call it before `application()`. macOS only; elsewhere
+/// it does nothing.
+pub fn set_offscreen(on: bool) {
+    #[cfg(target_os = "macos")]
+    gpui_macos::set_offscreen(on);
+    #[cfg(not(target_os = "macos"))]
+    let _ = on;
+}
+
 /// Returns a background executor for the current platform.
 pub fn background_executor() -> gpui::BackgroundExecutor {
     current_platform(true).background_executor()

@@ -8,6 +8,7 @@ use block2::RcBlock;
 use cocoa::{
     appkit::{
         NSAppearanceNameVibrantDark, NSAppearanceNameVibrantLight, NSApplication,
+        NSApplicationActivationPolicy::NSApplicationActivationPolicyAccessory,
         NSApplicationActivationPolicy::NSApplicationActivationPolicyRegular, NSControl as _,
         NSEventModifierFlags, NSMenu, NSMenuItem, NSVisualEffectState, NSVisualEffectView,
         NSWindow,
@@ -623,6 +624,10 @@ impl Platform for MacPlatform {
     }
 
     fn activate(&self, ignoring_other_apps: bool) {
+        // Offscreen, the app never comes to the front: someone else is using the Mac.
+        if crate::offscreen() {
+            return;
+        }
         unsafe {
             let app = NSApplication::sharedApplication(nil);
             app.activateIgnoringOtherApps_(ignoring_other_apps.to_objc());
@@ -821,6 +826,11 @@ impl Platform for MacPlatform {
 
         let marker = self.1;
         let (done_tx, done_rx) = oneshot::channel();
+        // Offscreen, no panel: it would show on someone's screen, and wait for them.
+        if crate::offscreen() {
+            _ = done_tx.send(Ok(None));
+            return done_rx;
+        }
         self.foreground_executor()
             .spawn(async move {
                 let panel = NSOpenPanel::openPanel(marker);
@@ -867,6 +877,13 @@ impl Platform for MacPlatform {
         suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         use objc2_foundation::{NSString, NSURL};
+
+        // Offscreen, no panel: it would show on someone's screen, and wait for them.
+        if crate::offscreen() {
+            let (done_tx, done_rx) = oneshot::channel();
+            _ = done_tx.send(Ok(None));
+            return done_rx;
+        }
 
         let url = NSURL::from_directory_path(directory);
         let suggested_name = suggested_name.map(NSString::from_str);
@@ -1317,7 +1334,12 @@ extern "C" fn will_finish_launching(_this: &mut Object, _: Sel, _: id) {
 extern "C" fn did_finish_launching(this: &mut Object, _: Sel, _: id) {
     unsafe {
         let app: id = msg_send![APP_CLASS, sharedApplication];
-        app.setActivationPolicy_(NSApplicationActivationPolicyRegular);
+        // Offscreen, nothing in the Dock or the menu bar.
+        app.setActivationPolicy_(if crate::offscreen() {
+            NSApplicationActivationPolicyAccessory
+        } else {
+            NSApplicationActivationPolicyRegular
+        });
 
         let notification_center: *mut Object =
             msg_send![class!(NSNotificationCenter), defaultCenter];
