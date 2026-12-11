@@ -5572,6 +5572,11 @@ impl Window {
         self.last_input_modality = match &event {
             PlatformInput::KeyDown(_) => InputModality::Keyboard,
             PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
+            // Files dragged over the window are the pointer moving over it: a drop lands on
+            // what's hovered, and after a key, nothing would be till the pointer moved.
+            PlatformInput::FileDrop(
+                FileDropEvent::Entered { .. } | FileDropEvent::Pending { .. },
+            ) => InputModality::Mouse,
             PlatformInput::Touch(_) => InputModality::Touch,
             _ => self.last_input_modality,
         };
@@ -8432,6 +8437,61 @@ mod tests {
     }
 
     struct FileDropExitView(Rc<Cell<usize>>);
+
+    /// Takes files dropped on it.
+    struct FileDropTarget(Rc<RefCell<Vec<PathBuf>>>);
+
+    impl Render for FileDropTarget {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let dropped = self.0.clone();
+            div()
+                .id("file-drop-target")
+                .size_full()
+                .on_drop(move |paths: &ExternalPaths, _, _| {
+                    dropped.borrow_mut().extend(paths.paths().iter().cloned())
+                })
+        }
+    }
+
+    #[gpui::test]
+    fn files_dropped_after_a_key_land(cx: &mut TestAppContext) {
+        let dropped = Rc::new(RefCell::new(Vec::new()));
+        let window: AnyWindowHandle = cx
+            .add_window({
+                let dropped = dropped.clone();
+                move |_, _| FileDropTarget(dropped)
+            })
+            .into();
+        let path = PathBuf::from("/tmp/dropped-after-a-key");
+        let update_result = cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            // A key: hover's suppressed till the pointer moves.
+            window.dispatch_event(
+                KeyDownEvent {
+                    keystroke: Keystroke::parse("a").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            assert!(window.last_input_was_keyboard());
+            // Files dragged in from elsewhere: the pointer, over the window.
+            let position = point(px(20.), px(20.));
+            window.dispatch_event(
+                FileDropEvent::Entered {
+                    position,
+                    paths: ExternalPaths([path.clone()].into_iter().collect()),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            assert!(!window.last_input_was_keyboard());
+            window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+        });
+        assert!(update_result.is_ok(), "{update_result:?}");
+        assert_eq!(dropped.borrow().as_slice(), [path]);
+    }
 
     impl Render for FileDropExitView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
