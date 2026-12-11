@@ -53,7 +53,8 @@
 use anyhow::Result;
 use core_graphics::display::CGDirectDisplayID;
 use dispatch2::{
-    _dispatch_source_type_data_add, DispatchObject, DispatchQueue, DispatchRetained, DispatchSource,
+    _dispatch_source_type_data_add, _dispatch_source_type_timer, DispatchObject, DispatchQueue,
+    DispatchRetained, DispatchSource, DispatchTime,
 };
 use gpui_util::ResultExt;
 use std::{
@@ -231,7 +232,15 @@ fn unsubscribe(display_id: CGDirectDisplayID, subscriber_id: SubscriberId) {
 pub struct WindowFrameSource {
     frame_requests: DispatchRetained<DispatchSource>,
     registration: Option<(CGDirectDisplayID, SubscriberId)>,
+    /// Offscreen, a timer in place of the display's link (see `start`).
+    timer: Option<DispatchRetained<DispatchSource>>,
+    /// What `callback` is called with, as an address: the window's native view.
+    data: usize,
+    callback: extern "C" fn(*mut c_void),
 }
+
+/// How often an offscreen window's frames come: 60 a second.
+const OFFSCREEN_FRAME_NS: u64 = 1_000_000_000 / 60;
 
 impl WindowFrameSource {
     pub fn new(data: *mut c_void, callback: extern "C" fn(*mut c_void)) -> Self {
@@ -252,17 +261,51 @@ impl WindowFrameSource {
         Self {
             frame_requests,
             registration: None,
+            timer: None,
+            data: data as usize,
+            callback,
         }
     }
 
     pub fn start(&mut self, display_id: CGDirectDisplayID) -> Result<()> {
         self.stop();
+        // Offscreen, frames come from a timer, whatever the displays are doing: a display's
+        // link stops while it sleeps (the Mac locked, its lid closed), and with it every
+        // frame of a window no one's meant to see anyway.
+        if crate::offscreen() {
+            let timer = unsafe {
+                let timer = DispatchSource::new(
+                    &raw const _dispatch_source_type_timer as *mut _,
+                    0,
+                    0,
+                    Some(DispatchQueue::main()),
+                );
+                timer.set_context(self.data as *mut c_void);
+                timer.set_event_handler_f(self.callback);
+                timer.set_timer(
+                    DispatchTime::NOW,
+                    OFFSCREEN_FRAME_NS,
+                    OFFSCREEN_FRAME_NS / 10,
+                );
+                // Resumed at once, as `frame_requests` is: a suspended source mustn't be
+                // destroyed.
+                timer.resume();
+                timer
+            };
+            self.timer = Some(timer);
+            return Ok(());
+        }
         let subscriber_id = subscribe(display_id, self.frame_requests.clone())?;
         self.registration = Some((display_id, subscriber_id));
         Ok(())
     }
 
     pub fn stop(&mut self) {
+        // Cancelled, its handler never runs again; this is on the main queue, which runs it,
+        // so none is under way.
+        if let Some(timer) = self.timer.take() {
+            timer.cancel();
+        }
         if let Some((display_id, subscriber_id)) = self.registration.take() {
             unsubscribe(display_id, subscriber_id);
         }
